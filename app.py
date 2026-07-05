@@ -11,6 +11,16 @@ from sklearn.naive_bayes import MultinomialNB
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report
 
+TEXT_COLUMN_CANDIDATES = (
+    "tweet_text",
+    "full_text",
+    "text",
+    "tweet",
+    "body",
+    "message",
+    "content",
+)
+
 # Downloads
 nltk.download('stopwords')
 nltk.download('wordnet')
@@ -40,6 +50,13 @@ def preprocess_text(text):
     text = [lemmatizer.lemmatize(word) for word in text if word not in stop_words and word not in string.punctuation]
     return ' '.join(text)
 
+def find_text_column(df):
+    columns = {str(column).lower(): column for column in df.columns}
+    for candidate in TEXT_COLUMN_CANDIDATES:
+        if candidate in columns:
+            return columns[candidate]
+    return None
+
 sentiment_df['clean_text'] = sentiment_df['text'].apply(preprocess_text)
 sentiments = ['negative', 'neutral', 'positive']
 sentiment_df['label'] = sentiment_df['airline_sentiment'].apply(lambda x: sentiments.index(x))
@@ -53,9 +70,21 @@ vectorizer = CountVectorizer(max_features=5000, stop_words=['virginamerica','uni
 X_vect = vectorizer.fit_transform(X).toarray()
 
 # Split
-X_train, X_test, Y_train, Y_test = train_test_split(X_vect, Y, test_size=0.3)
+X_train, X_test, Y_train, Y_test = train_test_split(
+    X_vect,
+    Y,
+    test_size=0.3,
+    random_state=42,
+    stratify=Y,
+)
 model = MultinomialNB()
 model.fit(X_train, Y_train)
+
+def predict_sentiments(texts):
+    cleaned_texts = [preprocess_text(text) for text in texts]
+    text_vectors = vectorizer.transform(cleaned_texts).toarray()
+    predictions = model.predict(text_vectors)
+    return [sentiments[prediction].capitalize() for prediction in predictions]
 
 # Sidebar
 st.sidebar.header("Enter a tweet to analyze sentiment:")
@@ -64,11 +93,42 @@ user_input = st.sidebar.text_area("Tweet", value="I love flying with Delta!")
 if st.sidebar.button("Predict Sentiment"):
     cleaned_input = preprocess_text(user_input)
     input_vect = vectorizer.transform([cleaned_input]).toarray()
-    prediction = model.predict(input_vect)[0]
+    prediction = int(model.predict(input_vect)[0])
     predicted_sentiment = sentiments[prediction]
 
     st.sidebar.subheader("🔍 Prediction:")
     st.sidebar.success(f"**{predicted_sentiment.capitalize()}**")
+
+st.header("Analyze Tweets From CSV")
+st.caption("Upload an Xquik export or any CSV with a tweet_text, full_text, text, tweet, body, message, or content column.")
+uploaded_file = st.file_uploader("Upload tweet CSV", type=["csv"])
+
+if uploaded_file is not None:
+    try:
+        uploaded_df = pd.read_csv(uploaded_file)
+    except Exception as exc:
+        st.error(f"Could not read CSV: {exc}")
+    else:
+        text_column = find_text_column(uploaded_df)
+        if text_column is None:
+            st.error("CSV needs a tweet text column such as tweet_text, full_text, text, or tweet.")
+        else:
+            batch_df = uploaded_df.copy()
+            batch_df = batch_df[batch_df[text_column].notna()].copy()
+            batch_df[text_column] = batch_df[text_column].astype(str)
+            batch_df = batch_df[batch_df[text_column].str.strip() != ""].copy()
+
+            if batch_df.empty:
+                st.warning("No non-empty tweet text values found in the CSV.")
+            else:
+                batch_df["predicted_sentiment"] = predict_sentiments(batch_df[text_column].tolist())
+                st.dataframe(batch_df[[text_column, "predicted_sentiment"]].head(50), use_container_width=True)
+                st.download_button(
+                    "Download predictions",
+                    batch_df.to_csv(index=False).encode("utf-8"),
+                    file_name="airline_tweet_sentiment_predictions.csv",
+                    mime="text/csv",
+                )
 
 # Show Metrics
 if st.checkbox("Show Model Performance on Test Data"):
